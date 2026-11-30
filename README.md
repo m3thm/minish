@@ -42,8 +42,8 @@ minish> cat < a.txt | sort > out.txt   # redirects and pipes can be combined
 - supports built-in commands (cd, help, exit)
 - support input and output redirection (<, >, >>)
 - support pipelines of any length (cmd1 | cmd2 | cmd3)
+- handle Ctrl+C so it interrupts the running command and not the shell
 
 ## goals for the future
 
-- handle Ctrl+C so it interrupts the running command and not the shell
 - run background jobs with & and reap finished children

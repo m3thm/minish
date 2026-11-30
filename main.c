@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L // ask for the standard unix (POSIX) features, e.g. getline and strtok.
+#include <signal.h> // signal handling: sigaction, struct sigaction, sigemptyset, and the SIGINT constant.
 #include <fcntl.h> // open() and the O_RDONLY / O_WRONLY / ... flags
 #include <stdio.h>
 #include <stdlib.h>
@@ -476,7 +477,36 @@ int minish_execute(char **args) {
     return result;
 }
 
+// a signal is a message from the kernel. SIGINT is sent on Ctrl+C and kills the process by default.
+// a handler is a function we register to run instead. it runs by pausing the shell mid-task,
+// then the shell resumes where it left off.
+static void minish_sigint_handler(int sig) {
+    (void)sig; // unused, but the kernel always passes the signal number
+    write(STDOUT_FILENO, "\n", 1); // move to a fresh line after ^C
+}
+
+// tell the kernel to run our handler on SIGINT. call once at startup.
+static void minish_install_signals(void) {
+    struct sigaction sa; 
+    sa.sa_handler = minish_sigint_handler; // a function name alone means "its address"
+
+    // signals to block while the handler runs. SIGINT itself is blocked automatically, so none needed. 
+    sigemptyset(&sa.sa_mask);
+
+    // no SA_RESTART: an interrupted read (in getline) fails with EINTR instead of
+    // silently restarting, so main can notice the Ctrl+C and reprint the prompt.
+    sa.sa_flags = 0;
+
+    // sigaction(signal, new_action, old_action). NULL = we don't need the old one.
+    if (sigaction(SIGINT, &sa, NULL) == -1) {
+        perror("minish: sigaction");
+        exit(EXIT_FAILURE);
+    }
+}
+
 int main(void) {
+    minish_install_signals();
+
     char *line = NULL; // the text the user typed. getline allocates it.
     size_t capacity = 0; // how big line's buffer is. getline updates it.
 
@@ -487,8 +517,14 @@ int main(void) {
 
         // 2. read a line. getline returns -1 when there is nothing more to read, for example when the user presses Ctrl+D. 
         // the & passes the ADDRESSES of line and capacity so getline can update them.
-	    if (getline(&line, &capacity, stdin) == -1) {
-	        break;
+
+	    errno = 0; // getline leaves errno alone on a real EOF, so clear any stale EINTR first
+        if (getline(&line, &capacity, stdin) == -1) {
+            if (errno == EINTR) { // ctrl + C interrupted the read
+                clearerr(stdin); // forget the error flag, or your ferror() check at the end would misfire
+                continue; // back to the top: print a new prompt
+            }
+	        break;  // a real EOF (Ctrl+D) or a real error
 	    }   
 
         // 3. split into words. 
